@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Snowball Tracker</title>
+<style>
+:root{--bg:#0d0f12;--card:#161a20;--line:#252b34;--txt:#e8ecf1;--mut:#8b95a3;--acc:#4fd1c5;--acc2:#f6ad55;--bad:#fc8181;--good:#68d391}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--txt);font:16px/1.4 -apple-system,system-ui,sans-serif;padding:16px;padding-bottom:60px;max-width:760px;margin-inline:auto}
+h1{font-size:22px;margin:4px 0 2px}h2{font-size:16px;margin:0 0 10px}
+.sub{color:var(--mut);font-size:14px;margin-bottom:16px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin-bottom:14px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+label{display:block;font-size:12px;color:var(--mut);margin-bottom:4px}
+input{width:100%;background:#0d1015;border:1px solid var(--line);color:var(--txt);border-radius:10px;padding:11px;font-size:16px}
+input:focus{outline:none;border-color:var(--acc)}
+button{background:var(--acc);color:#04201d;border:0;border-radius:10px;padding:12px 16px;font-size:16px;font-weight:600;width:100%;margin-top:10px}
+button.ghost{background:transparent;color:var(--mut);border:1px solid var(--line);width:auto;margin:0;padding:6px 10px;font-size:13px;font-weight:500}
+.debt{display:flex;align-items:center;gap:10px;padding:10px 0;border-top:1px solid var(--line)}
+.debt:first-of-type{border-top:0}
+.rank{width:26px;height:26px;border-radius:50%;background:var(--acc);color:#04201d;font-weight:700;display:flex;align-items:center;justify-content:center;font-size:13px;flex:none}
+.debt .info{flex:1;min-width:0}.debt .n{font-weight:600}.debt .m{color:var(--mut);font-size:13px}
+.stats{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.stat{background:#0d1015;border:1px solid var(--line);border-radius:10px;padding:10px}
+.stat .v{font-size:19px;font-weight:700}.stat .l{font-size:12px;color:var(--mut)}
+.good{color:var(--good)}.acc{color:var(--acc)}.warn{color:var(--acc2)}
+canvas{width:100%;height:230px;display:block}
+.legend{display:flex;gap:14px;font-size:12px;color:var(--mut);margin-top:8px}
+.legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px}
+.tl{padding:8px 0;border-top:1px solid var(--line);display:flex;justify-content:space-between;gap:8px;font-size:14px}
+.tl:first-of-type{border-top:0}
+table{width:100%;border-collapse:collapse;font-size:12px}
+th,td{padding:6px 4px;text-align:right;border-top:1px solid var(--line)}
+th:first-child,td:first-child{text-align:left}th{color:var(--mut);font-weight:500}
+.scroll{max-height:340px;overflow:auto}
+.note{color:var(--acc2);font-size:13px;margin-top:8px}
+.empty{color:var(--mut);text-align:center;padding:14px 0}
+</style>
+</head>
+<body>
+<h1>❄️ Snowball Tracker</h1>
+<div class="sub">Smallest balance first. Every freed-up payment rolls into the next debt.</div>
+
+<div class="card">
+  <h2>Add a debt</h2>
+  <div class="grid">
+    <div style="grid-column:span 2"><label>Name</label><input id="name" placeholder="Visa, car loan…"></div>
+    <div><label>Balance ($)</label><input id="bal" type="number" inputmode="decimal" placeholder="2500"></div>
+    <div><label>APR (%)</label><input id="apr" type="number" inputmode="decimal" placeholder="22.9"></div>
+    <div style="grid-column:span 2"><label>Minimum monthly payment ($)</label><input id="min" type="number" inputmode="decimal" placeholder="75"></div>
+  </div>
+  <button id="add">Add debt</button>
+</div>
+
+<div class="card">
+  <h2>Your debts (payoff order)</h2>
+  <div id="list"></div>
+</div>
+
+<div class="card">
+  <h2>Extra per month</h2>
+  <label>Amount on top of all minimums ($)</label>
+  <input id="extra" type="number" inputmode="decimal" placeholder="0">
+</div>
+
+<div id="results"></div>
+
+<script>
+const $ = id => document.getElementById(id);
+const KEY = 'snowball.v1';
+let state = { debts: [], extra: 0 };
+try { const s = JSON.parse(localStorage.getItem(KEY)); if (s) state = s; } catch(e){}
+const save = () => { try { localStorage.setItem(KEY, JSON.stringify(state)); } catch(e){} };
+const $$ = n => '$' + n.toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2});
+const $0 = n => '$' + Math.round(n).toLocaleString();
+const MAX = 600;
+
+function simulate(debts, extra, snowball) {
+  const d = debts.map((x,i)=>({i, b:x.balance, apr:x.apr, min:x.min}));
+  const payoff = new Array(d.length).fill(null);
+  const totalMin = d.reduce((s,x)=>s+x.min,0);
+  const history = [d.reduce((s,x)=>s+x.b,0)];
+  const rows = [];
+  let month = 0, interest = 0, paid = 0;
+  while (d.some(x=>x.b>0.005) && month < MAX) {
+    month++;
+    let mInt = 0;
+    d.forEach(x=>{ if(x.b>0){ const i=x.b*x.apr/1200; x.b+=i; mInt+=i; } });
+    interest += mInt;
+    let budget = snowball ? totalMin + extra : 0;
+    let mPaid = 0;
+    d.forEach(x=>{
+      if (x.b<=0) return;
+      const p = Math.min(x.min, x.b);
+      x.b -= p; mPaid += p; if (snowball) budget -= p;
+    });
+    if (snowball) {
+      d.filter(x=>x.b>0.005).sort((a,b)=>a.b-b.b).forEach(x=>{
+        if (budget<=0) return;
+        const p = Math.min(budget, x.b);
+        x.b -= p; budget -= p; mPaid += p;
+      });
+    }
+    paid += mPaid;
+    d.forEach(x=>{ if(x.b<=0.005){ x.b=0; if(payoff[x.i]===null) payoff[x.i]=month; } });
+    const tot = d.reduce((s,x)=>s+x.b,0);
+    history.push(tot);
+    rows.push({month, paid:mPaid, interest:mInt, bal:tot});
+  }
+  return {months:month, interest, paid, payoff, history, rows, done: !d.some(x=>x.b>0.005)};
+}
+
+function dateAt(m) {
+  const t = new Date(); t.setMonth(t.getMonth()+m);
+  return t.toLocaleDateString(undefined,{month:'short',year:'numeric'});
+}
+function dur(m) {
+  const y = Math.floor(m/12), r = m%12;
+  return (y?y+'y ':'') + r + 'm';
+}
+
+function renderList() {
+  const el = $('list');
+  if (!state.debts.length) { el.innerHTML = '<div class="empty">No debts yet. Add one above.</div>'; return; }
+  const order = state.debts.map((d,i)=>({d,i})).sort((a,b)=>a.d.balance-b.d.balance);
+  el.innerHTML = order.map((o,k)=>`
+    <div class="debt">
+      <div class="rank">${k+1}</div>
+      <div class="info"><div class="n">${esc(o.d.name)}</div>
+      <div class="m">${$$(o.d.balance)} · ${o.d.apr}% APR · ${$$(o.d.min)}/mo</div></div>
+      <button class="ghost" onclick="edit(${o.i})">Edit</button>
+      <button class="ghost" onclick="del(${o.i})">✕</button>
+    </div>`).join('');
+}
+const esc = s => s.replace(/[&<>"]/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+function renderResults() {
+  const el = $('results');
+  if (!state.debts.length) { el.innerHTML=''; return; }
+  const order = state.debts.map((d,i)=>i).sort((a,b)=>state.debts[a].balance-state.debts[b].balance);
+  const snow = simulate(state.debts, state.extra, true);
+  const base = simulate(state.debts, 0, false);
+  const totalDebt = state.debts.reduce((s,d)=>s+d.balance,0);
+  const totalMin = state.debts.reduce((s,d)=>s+d.min,0);
+  const saved = base.interest - snow.interest;
+  const mSaved = base.months - snow.months;
+
+  let warn = '';
+  if (!snow.done) warn = `<div class="note">⚠️ At these payments something doesn't pay off within 50 years. A minimum may not cover its interest. Add extra or raise a minimum.</div>`;
+
+  el.innerHTML = `
+  <div class="card">
+    <h2>The snowball effect</h2>
+    <div class="stats">
+      <div class="stat"><div class="v acc">${snow.done ? dateAt(snow.months) : '—'}</div><div class="l">Debt-free date (${snow.done?dur(snow.months):'50y+'})</div></div>
+      <div class="stat"><div class="v">${$0(totalMin+state.extra)}</div><div class="l">Total monthly payment</div></div>
+      <div class="stat"><div class="v warn">${$0(snow.interest)}</div><div class="l">Interest with snowball</div></div>
+      <div class="stat"><div class="v">${base.done?$0(base.interest):'∞'}</div><div class="l">Interest, minimums only</div></div>
+      <div class="stat"><div class="v good">${base.done?$0(saved):'—'}</div><div class="l">Interest saved</div></div>
+      <div class="stat"><div class="v good">${base.done&&snow.done?dur(mSaved):'—'}</div><div class="l">Time saved</div></div>
+    </div>
+    ${warn}
+  </div>
+
+  <div class="card">
+    <h2>Total balance over time</h2>
+    <canvas id="chart"></canvas>
+    <div class="legend"><span><i style="background:var(--acc)"></i>Snowball</span><span><i style="background:var(--mut)"></i>Minimums only</span></div>
+  </div>
+
+  <div class="card">
+    <h2>Payoff timeline</h2>
+    ${order.map((i,k)=>{
+      const d=state.debts[i], m=snow.payoff[i];
+      return `<div class="tl"><span>${k+1}. ${esc(d.name)}</span><span class="acc">${m?dateAt(m)+' · '+dur(m):'not paid off'}</span></div>`;
+    }).join('')}
+  </div>
+
+  <div class="card">
+    <h2>Snowball rolls</h2>
+    <div class="sub" style="margin:0 0 8px">Payment on the debt you're attacking grows as others disappear.</div>
+    ${rollView(order, snow)}
+  </div>
+
+  <div class="card">
+    <h2>Monthly schedule</h2>
+    <div class="scroll"><table>
+      <tr><th>Month</th><th>Paid</th><th>Interest</th><th>Balance</th></tr>
+      ${snow.rows.map(r=>`<tr><td>${r.month} · ${dateAt(r.month)}</td><td>${$0(r.paid)}</td><td>${$0(r.interest)}</td><td>${$0(r.bal)}</td></tr>`).join('')}
+    </table></div>
+  </div>`;
+  drawChart(snow.history, base.history);
+  window._snow = snow;
+}
+
+function rollView(order, snow) {
+  const mins = state.debts.map(d=>d.min);
+  const total = mins.reduce((a,b)=>a+b,0) + state.extra;
+  let out = '', freed = 0;
+  order.forEach((i,k)=>{
+    const d = state.debts[i], m = snow.payoff[i];
+    const pay = total - order.slice(0,k).reduce((s,j)=>s+mins[j],0) - order.slice(k+1).reduce((s,j)=>s+mins[j],0);
+    out += `<div class="tl"><span>${esc(d.name)}</span><span>${k===0?'Attack':'Then attack'}: <b class="acc">${$0(pay)}/mo</b>${m?' from '+dateAt(k===0?0:snow.payoff[order[k-1]]||0):''}</span></div>`;
+  });
+  return out;
+}
+
+function drawChart(a, b) {
+  const c = $('chart'); if (!c) return;
+  const dpr = window.devicePixelRatio || 1;
+  const W = c.clientWidth, H = c.clientHeight;
+  c.width = W*dpr; c.height = H*dpr;
+  const g = c.getContext('2d'); g.scale(dpr,dpr);
+  const n = Math.max(a.length, b.length);
+  const maxY = Math.max(...a, ...b, 1);
+  const pad = {l:44,r:8,t:8,b:22};
+  const x = i => pad.l + (W-pad.l-pad.r) * i/(n-1||1);
+  const y = v => pad.t + (H-pad.t-pad.b) * (1 - v/maxY);
+  g.strokeStyle='#252b34'; g.fillStyle='#8b95a3'; g.font='11px sans-serif'; g.lineWidth=1;
+  for (let k=0;k<=4;k++){
+    const v = maxY*k/4, yy = y(v);
+    g.beginPath(); g.moveTo(pad.l,yy); g.lineTo(W-pad.r,yy); g.stroke();
+    g.textAlign='right'; g.fillText(v>=1000?(v/1000).toFixed(v>=10000?0:1)+'k':Math.round(v), pad.l-6, yy+4);
+  }
+  g.textAlign='center';
+  for (let k=0;k<=4;k++){
+    const m = Math.round((n-1)*k/4);
+    g.fillText(dateAt(m), Math.min(Math.max(x(m),pad.l+18),W-24), H-6);
+  }
+  const line=(arr,col,w,fill)=>{
+    g.beginPath(); arr.forEach((v,i)=>i?g.lineTo(x(i),y(v)):g.moveTo(x(i),y(v)));
+    g.strokeStyle=col; g.lineWidth=w; g.stroke();
+    if(fill){ g.lineTo(x(arr.length-1),y(0)); g.lineTo(x(0),y(0)); g.closePath(); g.fillStyle=fill; g.fill(); }
+  };
+  line(b,'#8b95a3',2);
+  line(a,'#4fd1c5',2.5,'rgba(79,209,197,.15)');
+}
+
+function add() {
+  const name = $('name').value.trim() || 'Debt ' + (state.debts.length+1);
+  const balance = parseFloat($('bal').value), apr = parseFloat($('apr').value) || 0, min = parseFloat($('min').value);
+  if (!(balance>0) || !(min>0)) { alert('Enter a balance and a minimum payment.'); return; }
+  state.debts.push({name, balance, apr, min});
+  ['name','bal','apr','min'].forEach(i=>$(i).value='');
+  save(); render();
+}
+function del(i) { if (confirm('Remove ' + state.debts[i].name + '?')) { state.debts.splice(i,1); save(); render(); } }
+function edit(i) {
+  const d = state.debts[i];
+  const bal = prompt('Current balance for '+d.name, d.balance); if (bal===null) return;
+  const apr = prompt('APR %', d.apr); if (apr===null) return;
+  const min = prompt('Minimum payment', d.min); if (min===null) return;
+  if (+bal>=0 && +min>0) { Object.assign(d,{balance:+bal,apr:+apr||0,min:+min}); save(); render(); }
+}
+$('add').onclick = add;
+$('extra').value = state.extra || '';
+$('extra').oninput = e => { state.extra = Math.max(0, parseFloat(e.target.value)||0); save(); renderResults(); };
+function render(){ renderList(); renderResults(); }
+window.addEventListener('resize', ()=>{ if(window._snow){ renderResults(); } });
+render();
+</script>
+</body>
+</html>
